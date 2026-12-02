@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="es">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nota de voz en Telegram</title>
+<style>
+body{font:1rem system-ui;margin:0;background:#f1f5f4;color:#122923}main{max-width:36rem;margin:6vh auto;padding:1.25rem}label{display:block;margin:1rem 0}input,textarea,button{font:inherit;box-sizing:border-box}input,textarea{display:block;width:100%;margin-top:.4rem;padding:.6rem}textarea{min-height:10rem}button{padding:.65rem 1rem;background:#184d3c;color:white;border:0;border-radius:.3rem}output{display:block;margin-top:1rem;overflow-wrap:anywhere}
+</style>
+<main>
+<h1>Nota de voz en Telegram</h1>
+<form>
+<label>Texto en polaco<textarea name="text" required maxlength="1000"></textarea></label>
+<label>Clave de acceso<input name="token" type="password" required autocomplete="off"></label>
+<button>Confirmar texto y enviar a mi Telegram</button>
+<output role="status"></output>
+</form>
+</main>
+<script type="module" src="/voice-form.js"></script>
+</html>
