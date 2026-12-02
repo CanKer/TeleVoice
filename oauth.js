@@ -5,6 +5,8 @@ export const issuer = 'https://televoice696969.vercel.app';
 export const resource = issuer + '/api/mcp';
 export const resourceMetadata = issuer + '/.well-known/oauth-protected-resource/api/mcp';
 export const scope = 'televoice';
+export const deliveryScope = 'televoice:send';
+const scopes = [scope, deliveryScope, 'offline_access'];
 const client = 'https://chatgpt.com/oauth/client.json';
 const callback = 'https://chatgpt.com/connector_platform_oauth_redirect';
 const accessSeconds = 900;
@@ -18,14 +20,14 @@ const verifierPattern = /^[A-Za-z0-9._~-]{43,128}$/;
 export const protectedResource = {
   resource,
   authorization_servers: [issuer],
-  scopes_supported: [scope],
+  scopes_supported: [scope, deliveryScope],
   bearer_methods_supported: ['header'],
 };
 export const authorizationServer = {
   issuer,
   authorization_endpoint: issuer + '/oauth/authorize',
   token_endpoint: issuer + '/oauth/token',
-  scopes_supported: [scope, 'offline_access'],
+  scopes_supported: scopes,
   response_types_supported: ['code'],
   grant_types_supported: ['authorization_code', 'refresh_token'],
   token_endpoint_auth_methods_supported: ['none'],
@@ -34,19 +36,19 @@ export const authorizationServer = {
   authorization_response_iss_parameter_supported: true,
 };
 
-export function bearerChallenge(error) {
-  return `Bearer resource_metadata="${resourceMetadata}", scope="${scope}"` +
+export function bearerChallenge(error, required = scope) {
+  return `Bearer resource_metadata="${resourceMetadata}", scope="${required}"` +
     (error ? `, error="${error}", error_description="Connect to TeleVoice again"` : '');
 }
 
 export async function authenticateMcp(header, secret, query) {
   const match = /^Bearer ([A-Za-z0-9_-]{43})$/i.exec(header ?? '');
-  if (!match || !secret) return false;
+  if (!match || !secret) return null;
   const [row] = await query(
-    'SELECT 1 AS valid FROM televoice_oauth_session WHERE access_digest=$1 AND access_until>now()',
+    'SELECT direct_send FROM televoice_oauth_session WHERE access_digest=$1 AND access_until>now()',
     [digest(secret, 'access', match[1])],
   );
-  return row?.valid === 1;
+  return row ? { directSend: row.direct_send === true } : null;
 }
 
 export function clientAuthorized(params) {
@@ -54,12 +56,16 @@ export function clientAuthorized(params) {
     params.get('redirect_uri') === callback;
 }
 
+export function requestsDirectDelivery(params) {
+  return params.get('scope')?.split(/ +/).includes(deliveryScope) ?? false;
+}
+
 export function authorizationParams(params) {
   const requested = params.get('scope')?.split(/ +/).filter(Boolean) ?? [];
   return clientAuthorized(params) && params.get('response_type') === 'code' &&
     params.get('code_challenge_method') === 'S256' && tokenPattern.test(params.get('code_challenge') ?? '') &&
     (params.get('state')?.length ?? 0) <= 1024 &&
-    requested.every(value => value === scope || value === 'offline_access');
+    requested.every(value => scopes.includes(value));
 }
 
 let clientCacheUntil = 0;
@@ -80,9 +86,9 @@ export async function authorizeOwner(params, secret, query) {
   if (!authorizationParams(params) || !equal(params.get('owner_token'), secret)) return null;
   const code = randomToken();
   await query(
-    `INSERT INTO televoice_oauth_code(digest,challenge,expires_at)
-     VALUES ($1,$2,now()+interval '5 minutes')`,
-    [digest(secret, 'code', code), params.get('code_challenge')],
+    `INSERT INTO televoice_oauth_code(digest,challenge,expires_at,direct_send)
+     VALUES ($1,$2,now()+interval '5 minutes',$3)`,
+    [digest(secret, 'code', code), params.get('code_challenge'), requestsDirectDelivery(params)],
   );
   const destination = new URL(callback);
   destination.searchParams.set('code', code);
@@ -109,11 +115,11 @@ export async function exchangeToken(params, secret, query) {
     rows = await query(
       `WITH claimed AS (
          DELETE FROM televoice_oauth_code
-         WHERE digest=$3 AND challenge=$4 AND expires_at>now() RETURNING digest
+         WHERE digest=$3 AND challenge=$4 AND expires_at>now() RETURNING direct_send
        )
-       INSERT INTO televoice_oauth_session(access_digest,refresh_digest,access_until,refresh_until)
-       SELECT $1,$2,now()+interval '15 minutes',now()+interval '30 days' FROM claimed
-       RETURNING access_digest`,
+       INSERT INTO televoice_oauth_session(access_digest,refresh_digest,access_until,refresh_until,direct_send)
+       SELECT $1,$2,now()+interval '15 minutes',now()+interval '30 days',direct_send FROM claimed
+       RETURNING direct_send`,
       [...next, digest(secret, 'code', code), hash(verifier)],
     );
   } else if (grant === 'refresh_token') {
@@ -122,7 +128,7 @@ export async function exchangeToken(params, secret, query) {
     rows = await query(
       `UPDATE televoice_oauth_session
        SET access_digest=$1, refresh_digest=$2, access_until=now()+interval '15 minutes'
-       WHERE refresh_digest=$3 AND refresh_until>now() RETURNING access_digest`,
+       WHERE refresh_digest=$3 AND refresh_until>now() RETURNING direct_send`,
       [...next, digest(secret, 'refresh', previous)],
     );
   } else {
@@ -130,6 +136,6 @@ export async function exchangeToken(params, secret, query) {
   }
   return rows.length ? {
     access_token: access, token_type: 'Bearer', expires_in: accessSeconds,
-    refresh_token: refresh, scope: scope + ' offline_access',
+    refresh_token: refresh, scope: [scope, ...(rows[0].direct_send ? [deliveryScope] : []), 'offline_access'].join(' '),
   } : { error: 'invalid_grant' };
 }

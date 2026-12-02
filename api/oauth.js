@@ -1,7 +1,7 @@
 import { database } from '../server.js';
 import {
   authorizationParams, authorizationServer, authorizeOwner, exchangeToken, issuer,
-  protectedResource, verifyChatGptClient,
+  protectedResource, requestsDirectDelivery, verifyChatGptClient,
 } from '../oauth.js';
 
 const allowedFields = [
@@ -23,7 +23,9 @@ function consent(params) {
   return `<!doctype html><html lang="es"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Autorizar TeleVoice</title>
 <main><h1>Conectar TeleVoice a ChatGPT</h1>
-<p>Autoriza a ChatGPT a comprobar el servicio y preparar y escuchar notas de voz. Cada entrega requiere una aprobación separada en TeleVoice.</p>
+<p>${requestsDirectDelivery(params)
+    ? 'Autoriza a ChatGPT a generar y enviar notas de voz al chat privado autorizado. Confirma el destinatario, el texto y el idioma en ChatGPT antes de cada envío.'
+    : 'Autoriza a ChatGPT a comprobar el servicio y preparar y escuchar notas de voz. La entrega de una toma previa requiere aprobación en TeleVoice.'}</p>
 <form method="post" action="/oauth/authorize">${hidden}
 <label>Clave de acceso de TeleVoice <input name="owner_token" type="password" required autocomplete="off"></label>
 <button type="submit">Autorizar conexión</button>

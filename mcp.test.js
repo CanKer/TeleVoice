@@ -6,7 +6,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { createMcpServer } from './api/mcp.js';
 import oauthHandler from './api/oauth.js';
-import { authenticateMcp, authorizeOwner, exchangeToken, issuer, resource } from './oauth.js';
+import { authenticateMcp, authorizeOwner, deliveryScope, exchangeToken, issuer, resource } from './oauth.js';
 import { secretaryRequest } from './server.js';
 
 const env = {
@@ -58,6 +58,7 @@ function fakeVoiceServices() {
       if (sql.includes("SET state='ready'")) {
         row.state = 'ready';
         row.audio = args[1];
+        row.character_cost = args[3];
       } else if (sql.includes("SET state='delivered'")) {
         row.state = 'delivered';
         row.message_id = args[1];
@@ -81,7 +82,7 @@ function fakeVoiceServices() {
       }
       assert.match(url, /\/text-to-speech\/test-voice\?output_format=mp3_44100_128$/);
       requests.push(JSON.parse(options.body));
-      return new Response('test-audio');
+      return new Response('test-audio', { headers: { 'x-character-count': '21' } });
     },
   };
 }
@@ -137,23 +138,24 @@ function fakeOAuthDatabase() {
   const sessions = new Map();
   return async (sql, [first, second, third, fourth]) => {
     if (sql.startsWith('INSERT INTO televoice_oauth_code')) {
-      codes.set(first, second);
+      codes.set(first, { challenge: second, direct_send: third });
       return [];
     }
     if (sql.startsWith('WITH claimed')) {
-      if (codes.get(third) !== fourth) return [];
+      const code = codes.get(third);
+      if (code?.challenge !== fourth) return [];
       codes.delete(third);
-      sessions.set(first, second);
-      return [{}];
+      sessions.set(first, { refresh: second, direct_send: code.direct_send });
+      return [{ direct_send: code.direct_send }];
     }
     if (sql.startsWith('UPDATE televoice_oauth_session')) {
-      const current = [...sessions].find(([, refresh]) => refresh === third);
+      const current = [...sessions].find(([, item]) => item.refresh === third);
       if (!current) return [];
       sessions.delete(current[0]);
-      sessions.set(first, second);
-      return [{}];
+      sessions.set(first, { ...current[1], refresh: second });
+      return [{ direct_send: current[1].direct_send }];
     }
-    if (sql.startsWith('SELECT')) return sessions.has(first) ? [{ valid: 1 }] : [];
+    if (sql.startsWith('SELECT')) return sessions.has(first) ? [sessions.get(first)] : [];
     assert.fail('Unexpected SQL');
   };
 }
@@ -189,15 +191,24 @@ test('OAuth accepts only the ChatGPT client and audience with S256, consumes cod
   const token = await exchangeToken(tokenParams, secret, query);
   assert.equal(token.token_type, 'Bearer');
   assert.deepEqual(await exchangeToken(tokenParams, secret, query), { error: 'invalid_grant' });
-  assert.equal(await authenticateMcp('Bearer ' + token.access_token, secret, query), true);
-  assert.equal(await authenticateMcp('Bearer ' + token.access_token, 'rotated-owner-key', query), false);
-  assert.equal(await authenticateMcp('Bearer ' + secret, secret, query), false);
+  assert.deepEqual(await authenticateMcp('Bearer ' + token.access_token, secret, query), { directSend: false });
+  assert.equal(await authenticateMcp('Bearer ' + token.access_token, 'rotated-owner-key', query), null);
+  assert.equal(await authenticateMcp('Bearer ' + secret, secret, query), null);
   tokenParams.set('grant_type', 'refresh_token');
+  tokenParams.set('scope', deliveryScope);
   tokenParams.set('refresh_token', token.refresh_token);
   const refreshed = await exchangeToken(tokenParams, secret, query);
-  assert.equal(await authenticateMcp('Bearer ' + token.access_token, secret, query), false);
-  assert.equal(await authenticateMcp('Bearer ' + refreshed.access_token, secret, query), true);
+  assert.equal(await authenticateMcp('Bearer ' + token.access_token, secret, query), null);
+  assert.deepEqual(await authenticateMcp('Bearer ' + refreshed.access_token, secret, query), { directSend: false });
   assert.deepEqual(await exchangeToken(tokenParams, secret, query), { error: 'invalid_grant' });
+
+  params.set('scope', 'televoice ' + deliveryScope + ' offline_access');
+  const directCode = new URL(await authorizeOwner(params, secret, query)).searchParams.get('code');
+  tokenParams.set('grant_type', 'authorization_code');
+  tokenParams.set('code', directCode);
+  const directToken = await exchangeToken(tokenParams, secret, query);
+  assert.ok(directToken.scope.split(' ').includes(deliveryScope));
+  assert.deepEqual(await authenticateMcp('Bearer ' + directToken.access_token, secret, query), { directSend: true });
 });
 
 test('OAuth consent retains the same-origin browser POST and rejects other origins', async t => {
@@ -235,7 +246,7 @@ test('OAuth consent retains the same-origin browser POST and rejects other origi
   }
 });
 
-test('MCP discloses only four OAuth-protected tools, rejects unauthenticated calls, and checks readiness', async () => {
+test('MCP discloses only five OAuth-protected tools, rejects unauthenticated calls, and checks readiness', async () => {
   for (const authorized of [false, true]) {
     const deps = fakeVoiceServices();
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -246,17 +257,25 @@ test('MCP discloses only four OAuth-protected tools, rejects unauthenticated cal
       await client.connect(clientTransport);
       const { tools } = await client.listTools();
       assert.deepEqual(tools.map(tool => tool.name), [
-        'televoice_readiness', 'televoice_prepare', 'televoice_listen', 'televoice_send',
+        'televoice_readiness', 'televoice_generate_and_send', 'televoice_prepare', 'televoice_listen', 'televoice_send',
       ]);
       assert.ok(tools.every(tool => tool._meta.securitySchemes[0].type === 'oauth2'));
       assert.equal(tools.find(tool => tool.name === 'televoice_send').annotations.destructiveHint, true);
+      const direct = tools.find(tool => tool.name === 'televoice_generate_and_send');
+      assert.deepEqual(direct.annotations, {
+        readOnlyHint: false, destructiveHint: true, openWorldHint: true, idempotentHint: true,
+      });
+      assert.deepEqual(direct._meta.securitySchemes[0].scopes, ['televoice', deliveryScope]);
       const result = await client.callTool({ name: 'televoice_readiness', arguments: {} });
       if (authorized) {
         assert.deepEqual(result.structuredContent, { postgres: true, functions: true });
+        const denied = await client.callTool({ name: direct.name, arguments: base });
+        assert.equal(denied.isError, true);
+        assert.match(denied._meta['mcp/www_authenticate'][0], /insufficient_scope/);
       } else {
         assert.equal(result.isError, true);
         assert.match(result._meta['mcp/www_authenticate'][0], /resource_metadata=/);
-        for (const name of ['televoice_prepare', 'televoice_listen', 'televoice_send']) {
+        for (const name of ['televoice_generate_and_send', 'televoice_prepare', 'televoice_listen', 'televoice_send']) {
           assert.equal((await client.callTool({ name, arguments: base })).isError, true);
         }
       }
@@ -266,6 +285,34 @@ test('MCP discloses only four OAuth-protected tools, rejects unauthenticated cal
       await client.close();
       await server.close();
     }
+  }
+});
+
+test('direct delivery verifies scope and recipient, generates once, and returns Telegram and cost receipts', async () => {
+  const deps = fakeVoiceServices();
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: 'test', version: '1.0.0' });
+  const server = createMcpServer({ authorized: true, directSend: true, env, ...deps });
+  try {
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    const send = async args => (await client.callTool({
+      name: 'televoice_generate_and_send', arguments: { ...base, language: 'ru', model: 'eleven_v4', ...args },
+    })).structuredContent;
+    assert.equal((await send({ recipientId: '333' })).state, 'approval_mismatch');
+    assert.equal(deps.requests.length, 0);
+    assert.equal(deps.sent, 0);
+    await Promise.all([send(), send()]);
+    assert.deepEqual(await send(), {
+      state: 'delivered', messageId: 42, characterCost: '21', language: 'ru', id: base.id,
+    });
+    assert.equal((await send({ language: 'pl' })).state, 'approval_conflict');
+    assert.equal((await send({ text: 'Different text' })).state, 'approval_conflict');
+    assert.equal(deps.sent, 1);
+    assert.deepEqual(deps.requests, [{ text: base.text, model_id: 'eleven_v4', language_code: 'ru' }]);
+  } finally {
+    await client.close();
+    await server.close();
   }
 });
 
@@ -289,5 +336,5 @@ test('supports stateless Streamable HTTP discovery', async () => {
     protocolVersion: '2025-06-18', clientInfo: { name: 'test', version: '1.0.0' }, capabilities: {},
   } });
   assert.equal(initial.result.serverInfo.name, 'televoice');
-  assert.equal((await send({ method: 'tools/list' })).result.tools.length, 4);
+  assert.equal((await send({ method: 'tools/list' })).result.tools.length, 5);
 });

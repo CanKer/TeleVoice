@@ -10,14 +10,15 @@ export function database(env) {
 }
 
 export async function secretaryRequest(payload, env, {
-  query, request = fetch, requireApproval = false,
+  query, request = fetch, requireApproval = false, allowDirectModel = false,
 } = {}) {
   const scope = secretaryConfig(env);
   if (!scope || !env.DATABASE_URL) return { state: 'disabled' };
   const { mode, model, language = 'pl' } = payload;
   if (!supportedLanguage(language)) return { error: 'unsupported_language' };
   const preview = ['prepare', 'listen', 'approve_prepared', 'send_prepared'].includes(mode);
-  if (model !== undefined && (model !== 'eleven_v4' || !preview)) return { error: 'preview_model' };
+  if (model !== undefined && (model !== 'eleven_v4' || !(preview || (mode === 'new' && allowDirectModel))))
+    return { error: 'preview_model' };
   const deps = {
     query: query ?? database(env),
     telegram: (method, data) => telegramCall(scope.token, method, data, request),

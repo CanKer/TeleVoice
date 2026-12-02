@@ -45,7 +45,8 @@ Robust setting. Russian v3 uses the default voice settings used in the earlier
 successful Russian tests.
 
 Apply [the additive migration](migrations/001-televoice-mcp.sql) to existing
-databases before deploying this version. New databases can use `schema.sql`.
+databases, followed by [the direct-delivery migration](migrations/002-televoice-direct-delivery.sql).
+New databases can use `schema.sql`.
 
 ## ChatGPT MCP
 
@@ -65,6 +66,7 @@ to invoke write tools are required for preparation and delivery.
 | Tool | Input | Output |
 | --- | --- | --- |
 | `televoice_readiness` | `{}` | `postgres` and `functions` booleans, without provider calls. |
+| `televoice_generate_and_send` | Note details below | Generates and sends the approved text from the owner's Telegram account. Returns the receipt ID, delivery state, Telegram message ID, and credit consumption if reported. |
 | `televoice_prepare` | Note details below | Receipt state and, when ready, `id`, `language` and `approvalUrl`. Generates once per UUID. |
 | `televoice_listen` | Same note details | MP3 for supported clients and a browser link. Large takes use the browser link. |
 | `televoice_send` | Same note details | `approval_required` until the owner approves in TeleVoice. Returns `delivered` and `messageId` on confirmed delivery. |
@@ -72,7 +74,13 @@ to invoke write tools are required for preparation and delivery.
 Note details are `id` (UUID v4), `recipientId` (authorized Telegram chat ID as a
 string), `text` (exact approved message, 1–1000 characters), `language`
 (`pl` by default or `ru`), and optional `model: "eleven_v4"` (omit for v3).
-After preparation, open `approvalUrl`, enter the exact text and recipient,
+For direct delivery, review and approve the exact translation, destination
+and language in ChatGPT. The tool is declared as a consequential write, and
+ChatGPT applies its action-confirmation policy. TeleVoice requires a grant
+with the `televoice:send` scope. Existing connections may need a one-time
+reauthorization to add that scope. Reuse the same UUID for retries.
+
+For the optional preview workflow, open `approvalUrl`, enter the exact text and recipient,
 listen to the existing take and click **Autorizar envío desde ChatGPT**. Enter
 the owner credential only on TeleVoice. Return to ChatGPT to request delivery.
 An approval applies to one receipt and is consumed atomically when delivery
