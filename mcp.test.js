@@ -5,6 +5,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { createMcpServer } from './api/mcp.js';
+import oauthHandler from './api/oauth.js';
 import { authenticateMcp, authorizeOwner, exchangeToken, issuer, resource } from './oauth.js';
 import { secretaryRequest } from './server.js';
 
@@ -197,6 +198,41 @@ test('OAuth accepts only the ChatGPT client and audience with S256, consumes cod
   assert.equal(await authenticateMcp('Bearer ' + token.access_token, secret, query), false);
   assert.equal(await authenticateMcp('Bearer ' + refreshed.access_token, secret, query), true);
   assert.deepEqual(await exchangeToken(tokenParams, secret, query), { error: 'invalid_grant' });
+});
+
+test('OAuth consent retains the same-origin browser POST and rejects other origins', async t => {
+  const consent = {
+    op: 'authorize',
+    client_id: 'https://chatgpt.com/oauth/client.json',
+    redirect_uri: 'https://chatgpt.com/connector_platform_oauth_redirect',
+    resource, response_type: 'code', code_challenge_method: 'S256', code_challenge: 'A'.repeat(43),
+  };
+  t.mock.method(globalThis, 'fetch', async () => Response.json({
+    client_id: consent.client_id,
+    redirect_uris: [consent.redirect_uri],
+    token_endpoint_auth_methods_supported: ['none'],
+  }));
+  const previous = { OWNER_TOKEN: process.env.OWNER_TOKEN, DATABASE_URL: process.env.DATABASE_URL };
+  Object.assign(process.env, { OWNER_TOKEN: 'test-owner-token', DATABASE_URL: 'postgresql://test:test@localhost/test' });
+  t.after(() => {
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+  const headers = {};
+  const response = {
+    setHeader(name, value) { headers[name] = value; },
+    status(code) { return { send: () => code, json: () => code }; },
+  };
+  assert.equal(await oauthHandler({ method: 'GET', query: consent }, response), 200);
+  assert.equal(headers['Referrer-Policy'], 'same-origin');
+  for (const origin of ['null', 'https://example.com']) {
+    assert.equal(await oauthHandler({
+      method: 'POST', query: { op: 'authorize' }, body: consent,
+      headers: { origin, 'content-type': 'application/x-www-form-urlencoded' },
+    }, response), 403);
+  }
 });
 
 test('MCP discloses only four OAuth-protected tools, rejects unauthenticated calls, and checks readiness', async () => {

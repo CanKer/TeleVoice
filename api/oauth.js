@@ -69,7 +69,8 @@ export default async function handler(req, res) {
     }
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.setHeader('Content-Security-Policy', "default-src 'none'; form-action 'self' https://chatgpt.com; frame-ancestors 'none'; base-uri 'none'");
-    res.setHeader('Referrer-Policy', 'no-referrer');
+    // Keep Origin on the same-origin consent POST without sending a referrer to ChatGPT.
+    res.setHeader('Referrer-Policy', 'same-origin');
     return res.status(200).send(consent(params));
   } catch {
     return res.status(503).json({ error: 'temporarily_unavailable' });
