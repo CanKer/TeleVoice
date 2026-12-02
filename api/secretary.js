@@ -19,7 +19,12 @@ export default async function handler(req, res) {
       telegram: (method, data) => telegramCall(scope.token, method, data),
     };
     const usesAudio = ['new', 'prepare', 'listen', 'send_prepared'].includes(payload.mode);
-    const runtime = usesAudio ? voiceRuntime(env, { robust: payload.mode === 'prepare' }) : null;
+    if (payload.model !== undefined && (payload.model !== 'eleven_v4' ||
+        !['prepare', 'listen', 'send_prepared'].includes(payload.mode)))
+      return res.status(400).json({ error: 'preview_model' });
+    const runtime = usesAudio ? voiceRuntime(env, {
+      robust: payload.mode === 'prepare', model: payload.model,
+    }) : null;
     if (usesAudio && !runtime) return res.status(503).json({ state: 'disabled' });
     const result = runtime
       ? await sendNewNote(payload, scope, { ...deps, runtime })

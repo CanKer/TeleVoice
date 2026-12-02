@@ -189,3 +189,13 @@ test('prepares a private take and sends the same audio only on a separate approv
   assert.equal(deps.generated, 1);
   assert.equal(deps.sent, 1);
 });
+
+test('keeps an Eleven v4 preview distinct from the default model', async () => {
+  const deps = newNoteFixture();
+  const preview = { ...newNote, mode: 'prepare', model: 'eleven_v4' };
+  assert.equal((await sendNewNote(preview, scope, deps)).state, 'ready');
+  assert.equal((await sendNewNote({ ...preview, mode: 'listen', model: undefined }, scope, deps)).state, 'preview_unavailable');
+  assert.equal((await sendNewNote({ ...preview, mode: 'listen' }, scope, deps)).audio.toString(), 'audio');
+  assert.equal(deps.generated, 1);
+  assert.equal(deps.sent, 0);
+});

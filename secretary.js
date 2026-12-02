@@ -109,7 +109,7 @@ function verifiedVoice(sent, { owner, peer }, connectionId) {
   }
 }
 
-export async function sendNewNote({ id, recipientId, text, mode = 'new' }, scope, deps) {
+export async function sendNewNote({ id, recipientId, text, mode = 'new', model }, scope, deps) {
   if (recipientId !== scope.peer || typeof id !== 'string' || !uuid.test(id) ||
       typeof text !== 'string' || !text.trim() || [...text].length > 1000)
     return { state: 'approval_mismatch' };
@@ -120,6 +120,7 @@ export async function sendNewNote({ id, recipientId, text, mode = 'new' }, scope
   const { query, telegram, runtime } = deps;
   const approvalScope = ['secretary', scope.owner, scope.peer, connectionId];
   if (mode !== 'new') approvalScope.push('preview');
+  if (model === 'eleven_v4') approvalScope.push(model);
   if (mode === 'listen') {
     const [preview] = await query(
       "SELECT audio FROM voice_receipt WHERE id=$1 AND digest=$2 AND state='ready' AND expires_at>now()",
