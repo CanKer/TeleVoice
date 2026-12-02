@@ -34,3 +34,47 @@ Apply the current `schema.sql` to Neon before connecting the webhook.
 The owner approves the exact text and recipient at `/secretary.html`. The owner can prepare and listen privately, then approve sending that same take, or reuse the configured earlier note. The
 workflow verifies the active connection, reply permission and recent incoming
 message from that destination. It confirms the registered sender after delivering native voice media. For a new note it binds an idempotency key to the approval and can reuse encrypted audio for a definitive delivery retry. A delivery with an uncertain result does not retry automatically. The webhook stores connection and timing metadata only.
+
+## Polish and Russian
+
+Send `language: "pl"` or `language: "ru"` with a secretary request. Omit it
+for Polish. Use the same UUID, text, recipient, language and model throughout
+`prepare`, `listen` and `send_prepared`. A previously issued Polish UUID is
+still valid with the original approval. Polish v3 previews use the existing
+Robust setting. Russian v3 uses the default voice settings used in the earlier
+successful Russian tests.
+
+Apply [the additive migration](migrations/001-televoice-mcp.sql) to existing
+databases before deploying this version. New databases can use `schema.sql`.
+
+## ChatGPT MCP
+
+Connect `https://televoice696969.vercel.app/api/mcp` using Streamable HTTP
+and **OAuth with Client ID Metadata Documents (CIMD)**. The server discovers
+the fixed ChatGPT client and supports authorization code with PKCE S256. Use
+the existing TeleVoice owner credential only in the TeleVoice consent page.
+OAuth access tokens are separate from the owner credential. They are valid
+for 15 minutes and refreshable for up to 30 days. Rotating the owner credential
+invalidates existing grants. Discovery exposes tool descriptions before login.
+All tool executions require OAuth.
+
+In ChatGPT web, open **Plugins → + → Add custom MCP server**, enter the MCP URL,
+choose **OAuth** and **CIMD**, and connect. An eligible workspace and permission
+to invoke write tools are required for preparation and delivery.
+
+| Tool | Input | Output |
+| --- | --- | --- |
+| `televoice_readiness` | `{}` | `postgres` and `functions` booleans, without provider calls. |
+| `televoice_prepare` | Note details below | Receipt state and, when ready, `id`, `language` and `approvalUrl`. Generates once per UUID. |
+| `televoice_listen` | Same note details | MP3 for supported clients and a browser link. Large takes use the browser link. |
+| `televoice_send` | Same note details | `approval_required` until the owner approves in TeleVoice. Returns `delivered` and `messageId` on confirmed delivery. |
+
+Note details are `id` (UUID v4), `recipientId` (authorized Telegram chat ID as a
+string), `text` (exact approved message, 1–1000 characters), `language`
+(`pl` by default or `ru`), and optional `model: "eleven_v4"` (omit for v3).
+After preparation, open `approvalUrl`, enter the exact text and recipient,
+listen to the existing take and click **Autorizar envío desde ChatGPT**. Enter
+the owner credential only on TeleVoice. Return to ChatGPT to request delivery.
+An approval applies to one receipt and is consumed atomically when delivery
+starts. A rejected delivery can be authorized again while the preview is
+available. An uncertain delivery never repeats automatically.

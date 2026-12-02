@@ -12,13 +12,13 @@ export function voiceDigest(text, approvalScope) {
 }
 
 export async function deliver(
-  { id, text, approvalScope, prepareOnly = false, existingOnly = false },
+  { id, text, approvalScope, language = 'pl', prepareOnly = false, existingOnly = false, requireApproval = false },
   { query, synthesize, send, encrypt, decrypt },
 ) {
   const digest = voiceDigest(text, approvalScope);
   const [claim] = existingOnly ? [] : await query(
-    "INSERT INTO voice_receipt(id,digest,state) VALUES ($1,$2,'generating') ON CONFLICT DO NOTHING RETURNING id",
-    [id, digest],
+    "INSERT INTO voice_receipt(id,digest,language,state) VALUES ($1,$2,$3,'generating') ON CONFLICT DO NOTHING RETURNING id",
+    [id, digest, language],
   );
   if (claim) {
     try {
@@ -32,8 +32,10 @@ export async function deliver(
     }
   }
   const [receipt] = prepareOnly ? [] : await query(
-    "UPDATE voice_receipt SET state='sending' WHERE id=$1 AND digest=$2 AND state='ready' AND expires_at>now() RETURNING audio",
-    [id, digest],
+    `UPDATE voice_receipt SET state='sending',mcp_approved=false
+     WHERE id=$1 AND digest=$2 AND language=$3 AND state='ready' AND expires_at>now()
+       AND (NOT $4::boolean OR mcp_approved) RETURNING audio`,
+    [id, digest, language, requireApproval],
   );
   if (receipt) {
     try {
@@ -56,5 +58,6 @@ export async function deliver(
   );
   if (!current) return { state: 'preview_unavailable' };
   if (current.digest !== digest) return { state: 'approval_conflict' };
+  if (requireApproval && current.state === 'ready') return { state: 'approval_required' };
   return { state: current.state, messageId: current.message_id, characterCost: current.character_cost };
 }

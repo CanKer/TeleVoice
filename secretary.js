@@ -109,7 +109,12 @@ function verifiedVoice(sent, { owner, peer }, connectionId) {
   }
 }
 
-export async function sendNewNote({ id, recipientId, text, mode = 'new', model }, scope, deps) {
+export function supportedLanguage(language) {
+  return language === 'pl' || language === 'ru';
+}
+
+export async function sendNewNote({ id, recipientId, text, mode = 'new', model, language = 'pl' }, scope, deps) {
+  if (!supportedLanguage(language)) return { state: 'unsupported_language' };
   if (recipientId !== scope.peer || typeof id !== 'string' || !uuid.test(id) ||
       typeof text !== 'string' || !text.trim() || [...text].length > 1000)
     return { state: 'approval_mismatch' };
@@ -121,12 +126,23 @@ export async function sendNewNote({ id, recipientId, text, mode = 'new', model }
   const approvalScope = ['secretary', scope.owner, scope.peer, connectionId];
   if (mode !== 'new') approvalScope.push('preview');
   if (model === 'eleven_v4') approvalScope.push(model);
+  // Polish receipts from before language selection already used this digest.
+  if (language !== 'pl') approvalScope.push(language);
   if (mode === 'listen') {
     const [preview] = await query(
-      "SELECT audio FROM voice_receipt WHERE id=$1 AND digest=$2 AND state='ready' AND expires_at>now()",
-      [id, voiceDigest(text, approvalScope)],
+      "SELECT audio FROM voice_receipt WHERE id=$1 AND digest=$2 AND language=$3 AND state='ready' AND expires_at>now()",
+      [id, voiceDigest(text, approvalScope), language],
     );
     return preview?.audio ? { audio: runtime.decrypt(preview.audio) } : { state: 'preview_unavailable' };
+  }
+  if (mode === 'approve_prepared') {
+    const [approved] = await query(
+      `UPDATE voice_receipt SET mcp_approved=true
+       WHERE id=$1 AND digest=$2 AND language=$3 AND state='ready' AND expires_at>now() AND audio IS NOT NULL
+       RETURNING id`,
+      [id, voiceDigest(text, approvalScope), language],
+    );
+    return { state: approved ? 'approved' : 'preview_unavailable' };
   }
   await query('UPDATE voice_receipt SET audio=NULL WHERE expires_at<=now() AND audio IS NOT NULL', []);
 
@@ -134,8 +150,10 @@ export async function sendNewNote({ id, recipientId, text, mode = 'new', model }
     id,
     text,
     approvalScope,
+    language,
     prepareOnly: mode === 'prepare',
     existingOnly: mode === 'send_prepared',
+    requireApproval: deps.requireApproval === true,
   }, {
     ...runtime,
     query,
