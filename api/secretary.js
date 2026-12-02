@@ -18,11 +18,16 @@ export default async function handler(req, res) {
       query: (statement, params) => sql.query(statement, params, { fetchOptions: { signal: AbortSignal.timeout(8000) } }),
       telegram: (method, data) => telegramCall(scope.token, method, data),
     };
-    const runtime = payload.mode === 'new' ? voiceRuntime(env) : null;
-    if (payload.mode === 'new' && !runtime) return res.status(503).json({ state: 'disabled' });
+    const usesAudio = ['new', 'prepare', 'listen', 'send_prepared'].includes(payload.mode);
+    const runtime = usesAudio ? voiceRuntime(env, { robust: payload.mode === 'prepare' }) : null;
+    if (usesAudio && !runtime) return res.status(503).json({ state: 'disabled' });
     const result = runtime
       ? await sendNewNote(payload, scope, { ...deps, runtime })
       : await sendApprovedNote(payload, scope, deps);
+    if (result.audio) {
+      res.setHeader('Content-Type', 'audio/mpeg');
+      return res.status(200).send(result.audio);
+    }
     return res.status(['approval_mismatch', 'approval_conflict'].includes(result.state) ? 409 : 200).json(result);
   } catch {
     return res.status(503).json({ error: 'service_unavailable' });

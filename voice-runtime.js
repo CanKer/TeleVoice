@@ -1,6 +1,6 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 
-export function voiceRuntime(env) {
+export function voiceRuntime(env, { robust = false } = {}) {
   const key = Buffer.from(env.AUDIO_KEY ?? '', 'base64');
   if (key.length !== 32 || !env.ELEVENLABS_API_KEY || !env.ELEVENLABS_VOICE_ID) return null;
   return {
@@ -21,7 +21,10 @@ export function voiceRuntime(env) {
       const response = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voice}?output_format=mp3_44100_128`, {
         method: 'POST',
         headers: { 'xi-api-key': env.ELEVENLABS_API_KEY, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: approvedText, model_id: 'eleven_v3', language_code: 'pl' }),
+        body: JSON.stringify({
+          text: approvedText, model_id: 'eleven_v3', language_code: 'pl',
+          ...(robust ? { voice_settings: { stability: 1 } } : {}),
+        }),
         redirect: 'error',
         signal: AbortSignal.timeout(25000),
       });

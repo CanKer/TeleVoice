@@ -114,9 +114,10 @@ function newNoteFixture({ revoke = false, recent = true } = {}) {
         row = { id: args[0], digest: args[1], state: 'generating' };
         return [{ id: row.id }];
       }
-      if (sql.startsWith('SELECT digest')) return [row];
+      if (sql.startsWith('SELECT digest')) return row ? [row] : [];
+      if (sql.startsWith('SELECT audio')) return row?.digest === args[1] && row.state === 'ready' ? [row] : [];
       if (sql.includes("SET state='sending'")) {
-        if (row.digest !== args[1] || row.state !== 'ready') return [];
+        if (!row || row.digest !== args[1] || row.state !== 'ready') return [];
         row.state = 'sending';
         return [{ audio: row.audio }];
       }
@@ -170,4 +171,21 @@ test('checks scope before synthesis and blocks sending when permission is lost',
   assert.equal((await sendNewNote(newNote, scope, revoked)).state, 'delivery_rejected');
   assert.equal(revoked.generated, 1);
   assert.equal(revoked.sent, 0);
+});
+
+test('prepares a private take and sends the same audio only on a separate approval', async () => {
+  const deps = newNoteFixture();
+  const phase = mode => sendNewNote({ ...newNote, mode }, scope, deps);
+  assert.equal((await phase('send_prepared')).state, 'preview_unavailable');
+  assert.equal(deps.generated, 0);
+  assert.equal((await phase('prepare')).state, 'ready');
+  assert.equal((await phase('prepare')).state, 'ready');
+  assert.equal(deps.generated, 1);
+  assert.equal(deps.sent, 0);
+  assert.equal((await phase('listen')).audio.toString(), 'audio');
+  assert.equal((await sendNewNote({ ...newNote, text: input.text + '!', mode: 'listen' }, scope, deps)).state, 'preview_unavailable');
+  assert.equal((await phase('send_prepared')).state, 'delivered');
+  assert.equal((await phase('send_prepared')).state, 'delivered');
+  assert.equal(deps.generated, 1);
+  assert.equal(deps.sent, 1);
 });

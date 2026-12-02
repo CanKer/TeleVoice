@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { deliver } from './voice.js';
+import { deliver, voiceDigest } from './voice.js';
 
 const chatId = /^[1-9]\d{0,15}$/;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -109,7 +109,7 @@ function verifiedVoice(sent, { owner, peer }, connectionId) {
   }
 }
 
-export async function sendNewNote({ id, recipientId, text }, scope, deps) {
+export async function sendNewNote({ id, recipientId, text, mode = 'new' }, scope, deps) {
   if (recipientId !== scope.peer || typeof id !== 'string' || !uuid.test(id) ||
       typeof text !== 'string' || !text.trim() || [...text].length > 1000)
     return { state: 'approval_mismatch' };
@@ -118,12 +118,23 @@ export async function sendNewNote({ id, recipientId, text }, scope, deps) {
   if (!permission.connectionId) return permission;
   const { connectionId } = permission;
   const { query, telegram, runtime } = deps;
+  const approvalScope = ['secretary', scope.owner, scope.peer, connectionId];
+  if (mode !== 'new') approvalScope.push('preview');
+  if (mode === 'listen') {
+    const [preview] = await query(
+      "SELECT audio FROM voice_receipt WHERE id=$1 AND digest=$2 AND state='ready' AND expires_at>now()",
+      [id, voiceDigest(text, approvalScope)],
+    );
+    return preview?.audio ? { audio: runtime.decrypt(preview.audio) } : { state: 'preview_unavailable' };
+  }
   await query('UPDATE voice_receipt SET audio=NULL WHERE expires_at<=now() AND audio IS NOT NULL', []);
 
   return deliver({
     id,
     text,
-    approvalScope: ['secretary', scope.owner, scope.peer, connectionId],
+    approvalScope,
+    prepareOnly: mode === 'prepare',
+    existingOnly: mode === 'send_prepared',
   }, {
     ...runtime,
     query,

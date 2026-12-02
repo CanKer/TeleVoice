@@ -31,6 +31,6 @@ single private destination in `SECRETARY_OWNER_ID` and `SECRETARY_PEER_ID`,
 and the delivered TeleVoice receipt UUID in `SECRETARY_SOURCE_RECEIPT_ID`.
 Apply the current `schema.sql` to Neon before connecting the webhook.
 
-The owner approves the exact text and recipient at `/secretary.html`. The owner can generate a new note or reuse the configured earlier note. The
+The owner approves the exact text and recipient at `/secretary.html`. The owner can prepare and listen privately, then approve sending that same take, or reuse the configured earlier note. The
 workflow verifies the active connection, reply permission and recent incoming
 message from that destination. It confirms the registered sender after delivering native voice media. For a new note it binds an idempotency key to the approval and can reuse encrypted audio for a definitive delivery retry. A delivery with an uncertain result does not retry automatically. The webhook stores connection and timing metadata only.

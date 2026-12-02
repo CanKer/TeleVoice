@@ -6,10 +6,17 @@ export function equal(left, right) {
   return timingSafeEqual(digest(left), digest(right));
 }
 
-export async function deliver({ id, text, approvalScope }, { query, synthesize, send, encrypt, decrypt }) {
+export function voiceDigest(text, approvalScope) {
   const material = approvalScope ? JSON.stringify([approvalScope, text]) : text;
-  const digest = createHash('sha256').update(material).digest('hex');
-  const [claim] = await query(
+  return createHash('sha256').update(material).digest('hex');
+}
+
+export async function deliver(
+  { id, text, approvalScope, prepareOnly = false, existingOnly = false },
+  { query, synthesize, send, encrypt, decrypt },
+) {
+  const digest = voiceDigest(text, approvalScope);
+  const [claim] = existingOnly ? [] : await query(
     "INSERT INTO voice_receipt(id,digest,state) VALUES ($1,$2,'generating') ON CONFLICT DO NOTHING RETURNING id",
     [id, digest],
   );
@@ -24,7 +31,7 @@ export async function deliver({ id, text, approvalScope }, { query, synthesize, 
       await query("UPDATE voice_receipt SET state='generation_unknown' WHERE id=$1 AND state='generating'", [id]);
     }
   }
-  const [receipt] = await query(
+  const [receipt] = prepareOnly ? [] : await query(
     "UPDATE voice_receipt SET state='sending' WHERE id=$1 AND digest=$2 AND state='ready' AND expires_at>now() RETURNING audio",
     [id, digest],
   );
@@ -47,6 +54,7 @@ export async function deliver({ id, text, approvalScope }, { query, synthesize, 
     "SELECT digest,CASE WHEN state='ready' AND expires_at<=now() THEN 'audio_expired' ELSE state END AS state,message_id,character_cost FROM voice_receipt WHERE id=$1",
     [id],
   );
+  if (!current) return { state: 'preview_unavailable' };
   if (current.digest !== digest) return { state: 'approval_conflict' };
   return { state: current.state, messageId: current.message_id, characterCost: current.character_cost };
 }
