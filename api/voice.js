@@ -57,7 +57,13 @@ export default async function handler(req, res) {
           method: 'POST', body: form, signal: AbortSignal.timeout(12000),
         });
         const result = await response.json();
-        if (result.ok === false && response.status >= 400 && response.status < 500) return { rejected: true };
+        if (result.ok === false && response.status >= 400 && response.status < 500) {
+          const reason = typeof result.description === 'string'
+            ? result.description.replaceAll(env.TELEGRAM_BOT_TOKEN, '[redacted]')
+              .replaceAll(env.TELEGRAM_OWNER_CHAT_ID, '[redacted]').slice(0, 180)
+            : undefined;
+          return { rejected: true, reason };
+        }
         if (!response.ok || !result.ok || !result.result?.voice?.file_id) throw new Error('delivery_unknown');
         return { messageId: result.result.message_id, fileId: result.result.voice.file_id };
       },

@@ -32,7 +32,7 @@ export async function deliver({ id, text }, { query, synthesize, send, encrypt, 
       const result = await send(decrypt(receipt.audio));
       if (result.rejected) {
         await query("UPDATE voice_receipt SET state='ready' WHERE id=$1", [id]);
-        return { state: 'delivery_rejected' };
+        return { state: 'delivery_rejected', reason: result.reason };
       }
       await query(
         "UPDATE voice_receipt SET state='delivered',message_id=$2,file_id=$3,audio=NULL,expires_at=NULL WHERE id=$1",
