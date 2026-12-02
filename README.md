@@ -13,3 +13,12 @@ Personal voice-note delivery to a fixed private Telegram chat. Review the Polish
 The API takes a UUID v4 and exact approved text. Retry using the same UUID and text. Receipts persist after delivery. Encrypted audio can be retried for 15 minutes. The next authorized request removes expired audio, so expired bytes can remain encrypted during inactivity. Ambiguous paid generation and ambiguous delivery never auto-retry. The web form retains its approval ID in the same tab for identical text.
 
 Run `npm ci && npm test` under Node 22. This standalone bridge has no AICC MCP or DynamoDB access.
+
+## Neon readiness
+
+Run `npm run build` to build the static output and load the API modules. For
+Vercel production, set `DATABASE_URL` as a server-side secret and set
+`NEON_BRANCH_ID` and `NEON_FUNCTION_HOST_SUFFIX` from the Neon deployment.
+The owner-authenticated `GET /api/readiness` checks Postgres and the deployed
+Neon function without sending a message or generating audio. Apply
+`schema.sql` before checking readiness.

@@ -1,1 +1,8 @@
-{"functions":{"api/voice.js":{"maxDuration":120}}}
+{
+  "functions": {
+    "api/voice.js": {
+      "maxDuration": 120
+    }
+  },
+  "outputDirectory": "dist"
+}
