@@ -2,6 +2,9 @@
   "functions": {
     "api/voice.js": {
       "maxDuration": 120
+    },
+    "api/secretary.js": {
+      "maxDuration": 120
     }
   },
   "outputDirectory": "dist"

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { deliver } from './voice.js';
 
 const chatId = /^[1-9]\d{0,15}$/;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -19,10 +20,11 @@ export function connectionEnabled(connection, owner, connectionId) {
 }
 
 export async function telegramCall(token, method, payload, request = fetch) {
+  const multipart = payload instanceof FormData;
   const response = await request(`https://api.telegram.org/bot${token}/${method}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
+    ...(multipart ? {} : { headers: { 'Content-Type': 'application/json' } }),
+    body: multipart ? payload : JSON.stringify(payload),
     redirect: 'error',
     signal: AbortSignal.timeout(10000),
   });
@@ -81,6 +83,68 @@ export async function admitBusinessUpdate(update, scope, query, now, getConnecti
   );
 }
 
+async function replyPermission({ owner, peer }, { query, telegram }) {
+  const [binding] = await query(
+    `SELECT connection_id FROM secretary_binding
+     WHERE owner_id=$1 AND peer_id=$2 AND enabled
+       AND last_incoming_at > EXTRACT(EPOCH FROM now()) - 86400`,
+    [owner, peer],
+  );
+  if (!binding) return { state: 'awaiting_recent_message' };
+  const connectionId = binding.connection_id;
+  const connection = await telegram('getBusinessConnection', { business_connection_id: connectionId });
+  if (connection.data?.ok !== true || !connectionEnabled(connection.data.result, owner, connectionId))
+    return { state: 'connection_unavailable' };
+
+  return { connectionId };
+}
+
+function verifiedVoice(sent, { owner, peer }, connectionId) {
+  const result = sent.data?.result;
+  if (sent.data?.ok === true && typeof result?.voice?.file_id === 'string' && result.voice.file_id &&
+      Number.isSafeInteger(result.message_id) && result.message_id > 0 &&
+      result.business_connection_id === connectionId && result.chat?.type === 'private' &&
+      String(result.chat.id) === peer && String(result.from?.id) === owner) {
+    return { messageId: result.message_id, fileId: result.voice.file_id };
+  }
+}
+
+export async function sendNewNote({ id, recipientId, text }, scope, deps) {
+  if (recipientId !== scope.peer || typeof id !== 'string' || !uuid.test(id) ||
+      typeof text !== 'string' || !text.trim() || [...text].length > 1000)
+    return { state: 'approval_mismatch' };
+
+  const permission = await replyPermission(scope, deps);
+  if (!permission.connectionId) return permission;
+  const { connectionId } = permission;
+  const { query, telegram, runtime } = deps;
+  await query('UPDATE voice_receipt SET audio=NULL WHERE expires_at<=now() AND audio IS NOT NULL', []);
+
+  return deliver({
+    id,
+    text,
+    approvalScope: ['secretary', scope.owner, scope.peer, connectionId],
+  }, {
+    ...runtime,
+    query,
+    async send(audio) {
+      const rechecked = await replyPermission(scope, deps).catch(() => ({}));
+      if (rechecked.connectionId !== connectionId) return { rejected: true, reason: 'connection_unavailable' };
+
+      const form = new FormData();
+      form.set('business_connection_id', connectionId);
+      form.set('chat_id', scope.peer);
+      form.set('voice', new Blob([audio], { type: 'audio/mpeg' }), 'voice.mp3');
+      const sent = await telegram('sendVoice', form);
+      if (sent.data?.ok === false && sent.status >= 400 && sent.status < 500)
+        return { rejected: true, reason: 'telegram_rejected' };
+      const result = verifiedVoice(sent, scope, connectionId);
+      if (!result) throw new Error('delivery_unknown');
+      return result;
+    },
+  });
+}
+
 export async function sendApprovedNote({ recipientId, text }, scope, { query, telegram }) {
   const { owner, peer, source } = scope;
   if (recipientId !== peer || typeof text !== 'string' || !text.trim() || text.length > 2000)
@@ -100,17 +164,9 @@ export async function sendApprovedNote({ recipientId, text }, scope, { query, te
   const previous = await receipt();
   if (previous) return previous;
 
-  const [binding] = await query(
-    `SELECT connection_id FROM secretary_binding
-     WHERE owner_id=$1 AND peer_id=$2 AND enabled
-       AND last_incoming_at > EXTRACT(EPOCH FROM now()) - 86400`,
-    [owner, peer],
-  );
-  if (!binding) return { state: 'awaiting_recent_message' };
-  const connectionId = binding.connection_id;
-  const connection = await telegram('getBusinessConnection', { business_connection_id: connectionId });
-  if (connection.data?.ok !== true || !connectionEnabled(connection.data.result, owner, connectionId))
-    return { state: 'connection_unavailable' };
+  const permission = await replyPermission(scope, { query, telegram });
+  if (!permission.connectionId) return permission;
+  const { connectionId } = permission;
 
   // Recheck the binding and the reply window atomically with the claim.
   const [claim] = await query(
@@ -129,13 +185,10 @@ export async function sendApprovedNote({ recipientId, text }, scope, { query, te
     const sent = await telegram('sendVoice', {
       business_connection_id: connectionId, chat_id: peer, voice: note.file_id,
     });
-    const result = sent.data?.result;
-    if (sent.data?.ok === true && result?.voice?.file_id &&
-        Number.isSafeInteger(result.message_id) && result.message_id > 0 &&
-        result.business_connection_id === connectionId && result.chat?.type === 'private' &&
-        String(result.chat.id) === peer && String(result.from?.id) === owner) {
+    const result = verifiedVoice(sent, scope, connectionId);
+    if (result) {
       state = 'sent';
-      messageId = result.message_id;
+      messageId = result.messageId;
     } else if (sent.data?.ok === false && sent.status >= 400 && sent.status < 500) {
       state = 'rejected';
     }

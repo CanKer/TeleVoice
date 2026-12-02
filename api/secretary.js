@@ -1,6 +1,7 @@
 import { neon } from '@neondatabase/serverless';
 import { equal } from '../voice.js';
-import { secretaryConfig, sendApprovedNote, telegramCall } from '../secretary.js';
+import { secretaryConfig, sendApprovedNote, sendNewNote, telegramCall } from '../secretary.js';
+import { voiceRuntime } from '../voice-runtime.js';
 
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
@@ -12,11 +13,17 @@ export default async function handler(req, res) {
   if (!scope || !env.DATABASE_URL) return res.status(503).json({ state: 'disabled' });
   try {
     const sql = neon(env.DATABASE_URL);
-    const result = await sendApprovedNote(req.body ?? {}, scope, {
+    const payload = req.body ?? {};
+    const deps = {
       query: (statement, params) => sql.query(statement, params, { fetchOptions: { signal: AbortSignal.timeout(8000) } }),
-      telegram: (method, payload) => telegramCall(scope.token, method, payload),
-    });
-    return res.status(result.state === 'approval_mismatch' ? 409 : 200).json(result);
+      telegram: (method, data) => telegramCall(scope.token, method, data),
+    };
+    const runtime = payload.mode === 'new' ? voiceRuntime(env) : null;
+    if (payload.mode === 'new' && !runtime) return res.status(503).json({ state: 'disabled' });
+    const result = runtime
+      ? await sendNewNote(payload, scope, { ...deps, runtime })
+      : await sendApprovedNote(payload, scope, deps);
+    return res.status(['approval_mismatch', 'approval_conflict'].includes(result.state) ? 409 : 200).json(result);
   } catch {
     return res.status(503).json({ error: 'service_unavailable' });
   }

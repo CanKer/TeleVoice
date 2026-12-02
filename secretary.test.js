@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
-import { admitBusinessUpdate, sendApprovedNote } from './secretary.js';
+import { admitBusinessUpdate, sendApprovedNote, sendNewNote } from './secretary.js';
 import secretary from './api/secretary.js';
 
 const now = 1700000000;
@@ -96,4 +96,78 @@ test('admits only recent private messages from the allowed peer with an authoriz
 test('secretary API requires the owner credential', async () => {
   const res = { setHeader() {}, status(code) { return { json: () => code }; } };
   assert.equal(await secretary({ method: 'POST', headers: {}, body: input }, res), 401);
+});
+
+function newNoteFixture({ revoke = false, recent = true } = {}) {
+  let row;
+  let checks = 0;
+  let generated = 0;
+  let sent = 0;
+  return {
+    get generated() { return generated; },
+    get sent() { return sent; },
+    async query(sql, args = []) {
+      if (sql.includes('SELECT connection_id')) return recent ? [{ connection_id: 'connection' }] : [];
+      if (sql.startsWith('UPDATE voice_receipt SET audio=NULL')) return [];
+      if (sql.startsWith('INSERT INTO voice_receipt')) {
+        if (row) return [];
+        row = { id: args[0], digest: args[1], state: 'generating' };
+        return [{ id: row.id }];
+      }
+      if (sql.startsWith('SELECT digest')) return [row];
+      if (sql.includes("SET state='sending'")) {
+        if (row.digest !== args[1] || row.state !== 'ready') return [];
+        row.state = 'sending';
+        return [{ audio: row.audio }];
+      }
+      row.state = sql.match(/SET state='([^']+)'/)[1];
+      if (sql.includes('audio=$2')) [row.audio, row.requestId, row.character_cost] = args.slice(1);
+      if (row.state === 'delivered') row.message_id = args[1];
+      return [];
+    },
+    async telegram(method, params) {
+      if (method === 'getBusinessConnection') {
+        checks++;
+        return { data: { ok: !(revoke && checks > 1), result: businessConnection } };
+      }
+      assert.equal(method, 'sendVoice');
+      sent++;
+      assert.equal(params.get('business_connection_id'), 'connection');
+      assert.equal(params.get('chat_id'), '222');
+      assert.equal(await params.get('voice').text(), 'audio');
+      return { data: { ok: true, result: {
+        voice: { file_id: 'generated-file' }, message_id: 11, business_connection_id: 'connection',
+        chat: { type: 'private', id: 222 }, from: { id: 111 },
+      } } };
+    },
+    runtime: {
+      encrypt: audio => audio.toString('base64'),
+      decrypt: value => Buffer.from(value, 'base64'),
+      async synthesize(text) {
+        generated++;
+        assert.equal(text, input.text);
+        return { audio: Buffer.from('audio'), requestId: 'fixture', cost: '10' };
+      },
+    },
+  };
+}
+
+const newNote = { ...input, id: 'ea4365cc-137a-41aa-b7cf-43273490f004' };
+
+test('generates the exact approved text once and verifies account delivery across retries', async () => {
+  const deps = newNoteFixture();
+  await Promise.all([sendNewNote(newNote, scope, deps), sendNewNote(newNote, scope, deps)]);
+  assert.deepEqual(await sendNewNote(newNote, scope, deps), { state: 'delivered', messageId: 11, characterCost: '10' });
+  assert.equal(deps.generated, 1);
+  assert.equal(deps.sent, 1);
+});
+
+test('checks scope before synthesis and blocks sending when permission is lost', async () => {
+  const stale = newNoteFixture({ recent: false });
+  assert.equal((await sendNewNote(newNote, scope, stale)).state, 'awaiting_recent_message');
+  assert.equal(stale.generated, 0);
+  const revoked = newNoteFixture({ revoke: true });
+  assert.equal((await sendNewNote(newNote, scope, revoked)).state, 'delivery_rejected');
+  assert.equal(revoked.generated, 1);
+  assert.equal(revoked.sent, 0);
 });

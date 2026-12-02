@@ -6,8 +6,9 @@ export function equal(left, right) {
   return timingSafeEqual(digest(left), digest(right));
 }
 
-export async function deliver({ id, text }, { query, synthesize, send, encrypt, decrypt }) {
-  const digest = createHash('sha256').update(text).digest('hex');
+export async function deliver({ id, text, approvalScope }, { query, synthesize, send, encrypt, decrypt }) {
+  const material = approvalScope ? JSON.stringify([approvalScope, text]) : text;
+  const digest = createHash('sha256').update(material).digest('hex');
   const [claim] = await query(
     "INSERT INTO voice_receipt(id,digest,state) VALUES ($1,$2,'generating') ON CONFLICT DO NOTHING RETURNING id",
     [id, digest],

@@ -1,6 +1,6 @@
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { neon } from '@neondatabase/serverless';
 import { equal, deliver } from '../voice.js';
+import { voiceRuntime } from '../voice-runtime.js';
 
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
@@ -15,9 +15,8 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: 'approval_payload' });
   }
   try {
-    const key = Buffer.from(env.AUDIO_KEY ?? '', 'base64');
-    if (key.length !== 32 || !env.ELEVENLABS_API_KEY || !env.ELEVENLABS_VOICE_ID ||
-        !env.TELEGRAM_BOT_TOKEN || !/^[1-9]\d*$/.test(env.TELEGRAM_OWNER_CHAT_ID ?? '')) {
+    const runtime = voiceRuntime(env);
+    if (!runtime || !env.TELEGRAM_BOT_TOKEN || !/^[1-9]\d*$/.test(env.TELEGRAM_OWNER_CHAT_ID ?? '')) {
       return res.status(503).json({ error: 'configuration' });
     }
     const sql = neon(env.DATABASE_URL);
@@ -25,30 +24,7 @@ export default async function handler(req, res) {
     await query('UPDATE voice_receipt SET audio=NULL WHERE expires_at<=now() AND audio IS NOT NULL', []);
     const result = await deliver({ id, text }, {
       query,
-      encrypt(audio) {
-        const nonce = randomBytes(12);
-        const cipher = createCipheriv('aes-256-gcm', key, nonce);
-        const bytes = Buffer.concat([cipher.update(audio), cipher.final()]);
-        return Buffer.concat([nonce, cipher.getAuthTag(), bytes]).toString('base64');
-      },
-      decrypt(value) {
-        const bytes = Buffer.from(value, 'base64');
-        const cipher = createDecipheriv('aes-256-gcm', key, bytes.subarray(0, 12));
-        cipher.setAuthTag(bytes.subarray(12, 28));
-        return Buffer.concat([cipher.update(bytes.subarray(28)), cipher.final()]);
-      },
-      async synthesize(approvedText) {
-        const response = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(env.ELEVENLABS_VOICE_ID)}?output_format=mp3_44100_128`, {
-          method: 'POST',
-          headers: { 'xi-api-key': env.ELEVENLABS_API_KEY, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text: approvedText, model_id: 'eleven_v3', language_code: 'pl' }),
-          signal: AbortSignal.timeout(25000),
-        });
-        if (!response.ok) throw new Error('synthesis_failed');
-        const audio = Buffer.from(await response.arrayBuffer());
-        if (!audio.length || audio.length > 4_000_000) throw new Error('audio_size');
-        return { audio, requestId: response.headers.get('request-id'), cost: response.headers.get('x-character-count') };
-      },
+      ...runtime,
       async send(audio) {
         const form = new FormData();
         form.set('chat_id', env.TELEGRAM_OWNER_CHAT_ID);
